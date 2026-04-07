@@ -12,6 +12,78 @@
 #include "slimmable_wavenet.h"
 #include "wavenet.h"
 
+// Head =======================================================================
+
+nam::wavenet::_Head::_Head(const HeadConfig& config)
+: _out_channels(config.out_channels)
+, _kernel_size(config.kernel_size)
+{
+  if (config.num_layers <= 0)
+    throw std::runtime_error("Head num_layers must be > 0");
+
+  int cin = config.in_channels;
+  for (int i = 0; i < config.num_layers; i++)
+  {
+    int cout = (i != config.num_layers - 1) ? config.channels : config.out_channels;
+    _activations.push_back(activations::Activation::get_activation(config.activation));
+    if (!_activations.back())
+      throw std::runtime_error("Unknown head activation: " + config.activation);
+    _convs.emplace_back(cin, cout, config.kernel_size, /*bias=*/true, /*dilation=*/1);
+    cin = config.channels;
+  }
+}
+
+void nam::wavenet::_Head::SetMaxBufferSize(int maxBufferSize)
+{
+  if (!_convs.empty())
+  {
+    int in_ch = (int)_convs[0].get_in_channels();
+    _activation_buffer.resize(in_ch, maxBufferSize);
+  }
+  for (auto& conv : _convs)
+    conv.SetMaxBufferSize(maxBufferSize);
+}
+
+void nam::wavenet::_Head::set_weights_(std::vector<float>::iterator& weights)
+{
+  for (auto& conv : _convs)
+    conv.set_weights_(weights);
+}
+
+void nam::wavenet::_Head::Process(const Eigen::MatrixXf& input, int num_frames)
+{
+  if (_convs.empty())
+    return;
+
+  // First block: copy input so we don't modify the caller's buffer
+  _activation_buffer.leftCols(num_frames) = input.leftCols(num_frames);
+  _activations[0]->apply(_activation_buffer.leftCols(num_frames));
+  _convs[0].Process(_activation_buffer, num_frames);
+
+  // Subsequent blocks: apply activation in-place on previous conv output
+  for (size_t i = 1; i < _convs.size(); i++)
+  {
+    Eigen::MatrixXf& prev_output = _convs[i - 1].GetOutput();
+    _activations[i]->apply(prev_output.leftCols(num_frames));
+    _convs[i].Process(prev_output, num_frames);
+  }
+}
+
+Eigen::MatrixXf& nam::wavenet::_Head::GetOutput()
+{
+  return _convs.back().GetOutput();
+}
+
+const Eigen::MatrixXf& nam::wavenet::_Head::GetOutput() const
+{
+  return _convs.back().GetOutput();
+}
+
+long nam::wavenet::_Head::GetAdditionalPrewarmSamples() const
+{
+  return (long)(_kernel_size - 1) * (long)_convs.size();
+}
+
 // Layer ======================================================================
 
 void nam::wavenet::_Layer::SetMaxBufferSize(const int maxBufferSize)
@@ -462,18 +534,27 @@ long nam::wavenet::_LayerArray::_get_channels() const
 
 // WaveNet ====================================================================
 
+namespace
+{
+int _compute_out_channels(const std::vector<nam::wavenet::LayerArrayParams>& params, const nam::wavenet::_Head* head)
+{
+  if (params.empty())
+    throw std::runtime_error("WaveNet requires at least one layer array");
+  if (head)
+    return head->GetOutputChannels();
+  return params.back().head_size;
+}
+} // namespace
+
 nam::wavenet::WaveNet::WaveNet(const int in_channels,
                                const std::vector<nam::wavenet::LayerArrayParams>& layer_array_params,
-                               const float head_scale, const bool with_head, std::vector<float> weights,
+                               const float head_scale, std::unique_ptr<_Head> head, std::vector<float> weights,
                                std::unique_ptr<DSP> condition_dsp, const double expected_sample_rate)
-: DSP(in_channels,
-      layer_array_params.empty() ? throw std::runtime_error("WaveNet requires at least one layer array")
-                                 : layer_array_params.back().head_size,
-      expected_sample_rate)
+: DSP(in_channels, _compute_out_channels(layer_array_params, head.get()), expected_sample_rate)
 , _condition_dsp(std::move(condition_dsp))
+, _head(std::move(head))
 , _head_scale(head_scale)
 {
-  // Assert that if there's a condition DSP, its input is compatible with what it'll get from this WaveNet:
   if (this->_condition_dsp != nullptr)
   {
     if (this->_get_condition_dim() != this->_condition_dsp->NumInputChannels())
@@ -486,8 +567,6 @@ nam::wavenet::WaveNet::WaveNet(const int in_channels,
   }
   if (layer_array_params.empty())
     throw std::runtime_error("WaveNet requires at least one layer array");
-  if (with_head)
-    throw std::runtime_error("Head not implemented!");
   for (size_t i = 0; i < layer_array_params.size(); i++)
   {
     // Quick assert that the condition_dsp will output compatibly with this layer array
@@ -518,6 +597,8 @@ nam::wavenet::WaveNet::WaveNet(const int in_channels,
   mPrewarmSamples = this->_condition_dsp != nullptr ? this->_condition_dsp->PrewarmSamples() : 1;
   for (size_t i = 0; i < this->_layer_arrays.size(); i++)
     mPrewarmSamples += this->_layer_arrays[i].get_receptive_field();
+  if (this->_head)
+    mPrewarmSamples += (int)this->_head->GetAdditionalPrewarmSamples();
 }
 
 void nam::wavenet::WaveNet::set_weights_(std::vector<float>& weights)
@@ -527,6 +608,8 @@ void nam::wavenet::WaveNet::set_weights_(std::vector<float>& weights)
   // so we don't need to set its weights here.
   for (size_t i = 0; i < this->_layer_arrays.size(); i++)
     this->_layer_arrays[i].set_weights_(it);
+  if (this->_head)
+    this->_head->set_weights_(it);
   this->_head_scale = *(it++); // TODO `LayerArray.absorb_head_scale()`
   if (it != weights.end())
   {
@@ -579,6 +662,8 @@ void nam::wavenet::WaveNet::SetMaxBufferSize(const int maxBufferSize)
 
   for (size_t i = 0; i < this->_layer_arrays.size(); i++)
     this->_layer_arrays[i].SetMaxBufferSize(maxBufferSize);
+  if (this->_head)
+    this->_head->SetMaxBufferSize(maxBufferSize);
 }
 
 void nam::wavenet::WaveNet::_process_condition(const int num_frames)
@@ -656,32 +741,48 @@ void nam::wavenet::WaveNet::process(NAM_SAMPLE** input, NAM_SAMPLE** output, con
     }
   }
 
-  // (Head not implemented)
-
   auto& final_head_outputs = this->_layer_arrays.back().GetHeadOutputs();
-  assert(final_head_outputs.rows() == out_channels);
 
-  // Optimized output copy with head_scale multiplication
-  if (out_channels == 1)
+  if (this->_head)
   {
-    // Single channel: data is contiguous
-    const float scale = this->_head_scale;
-    const float* __restrict__ src = final_head_outputs.data();
-    NAM_SAMPLE* __restrict__ dst = output[0];
-    for (int s = 0; s < num_frames; s++)
+    // Apply head_scale before head (matching Python: head(head_scale * head_input))
+    final_head_outputs.leftCols(num_frames) *= this->_head_scale;
+    this->_head->Process(final_head_outputs, num_frames);
+    auto& head_output = this->_head->GetOutput();
+    assert(head_output.rows() == out_channels);
+
+    if (out_channels == 1)
     {
-      dst[s] = scale * src[s];
+      const float* __restrict__ src = head_output.data();
+      NAM_SAMPLE* __restrict__ dst = output[0];
+      for (int s = 0; s < num_frames; s++)
+        dst[s] = src[s];
+    }
+    else
+    {
+      for (int ch = 0; ch < out_channels; ch++)
+        for (int s = 0; s < num_frames; s++)
+          output[ch][s] = head_output(ch, s);
     }
   }
   else
   {
-    // Multi-channel: rows are not contiguous in column-major
-    for (int ch = 0; ch < out_channels; ch++)
+    assert(final_head_outputs.rows() == out_channels);
+
+    // Optimized output copy with head_scale multiplication
+    if (out_channels == 1)
     {
+      const float scale = this->_head_scale;
+      const float* __restrict__ src = final_head_outputs.data();
+      NAM_SAMPLE* __restrict__ dst = output[0];
       for (int s = 0; s < num_frames; s++)
-      {
-        output[ch][s] = this->_head_scale * final_head_outputs(ch, s);
-      }
+        dst[s] = scale * src[s];
+    }
+    else
+    {
+      for (int ch = 0; ch < out_channels; ch++)
+        for (int s = 0; s < num_frames; s++)
+          output[ch][s] = this->_head_scale * final_head_outputs(ch, s);
     }
   }
 }
@@ -974,7 +1075,20 @@ nam::wavenet::WaveNetConfig nam::wavenet::parse_config_json(const nlohmann::json
       activation_post_film_params, _layer1x1_post_film_params, head1x1_post_film_params));
   }
 
-  wc.with_head = config.find("head") != config.end() && !config["head"].is_null();
+  // Parse head config
+  if (config.find("head") != config.end() && !config["head"].is_null())
+  {
+    const auto& head_json = config["head"];
+    HeadConfig hc;
+    hc.in_channels = head_json.value("in_channels", wc.layer_array_params.back().head_size);
+    hc.channels = head_json["channels"];
+    hc.activation = head_json["activation"];
+    hc.num_layers = head_json["num_layers"];
+    hc.out_channels = head_json["out_channels"];
+    hc.kernel_size = head_json.value("kernel_size", 1);
+    wc.head = std::make_unique<_Head>(hc);
+  }
+
   wc.head_scale = config["head_scale"];
   wc.in_channels = config.value("in_channels", 1);
 
@@ -988,7 +1102,8 @@ nam::wavenet::WaveNetConfig nam::wavenet::parse_config_json(const nlohmann::json
 std::unique_ptr<nam::DSP> nam::wavenet::WaveNetConfig::create(std::vector<float> weights, double sampleRate)
 {
   return std::make_unique<nam::wavenet::WaveNet>(
-    in_channels, layer_array_params, head_scale, with_head, std::move(weights), std::move(condition_dsp), sampleRate);
+    in_channels, layer_array_params, head_scale, std::move(head), std::move(weights), std::move(condition_dsp),
+    sampleRate);
 }
 
 namespace

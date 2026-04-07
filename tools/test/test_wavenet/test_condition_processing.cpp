@@ -58,7 +58,6 @@ std::unique_ptr<nam::wavenet::WaveNet> create_simple_wavenet(
   const auto activation = nam::activations::ActivationConfig::simple(nam::activations::ActivationType::ReLU);
   const nam::wavenet::GatingMode gating_mode = nam::wavenet::GatingMode::NONE;
   const bool head_bias = false;
-  const bool with_head = false;
   const int groups = 1;
   const int groups_input_mixin = 1;
   nam::wavenet::Layer1x1Params layer1x1_params(true, 1);
@@ -143,7 +142,7 @@ std::unique_ptr<nam::wavenet::WaveNet> create_simple_wavenet(
   weights.push_back(head_scale);
 
   return std::make_unique<nam::wavenet::WaveNet>(
-    in_channels, layer_array_params, head_scale, with_head, weights, std::move(condition_dsp), 48000.0);
+    in_channels, layer_array_params, head_scale, nullptr, weights, std::move(condition_dsp), 48000.0);
 }
 
 // Test condition processing with condition_dsp

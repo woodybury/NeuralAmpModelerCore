@@ -27,14 +27,12 @@ public:
   /// \param per_array_allowed_channels Per-array sorted allowed channel counts (empty = non-slimmable)
   /// \param in_channels WaveNet input channels
   /// \param head_scale WaveNet head scale
-  /// \param with_head WaveNet head flag
   /// \param condition_dsp_json JSON for rebuilding condition_dsp (nullptr if none)
   /// \param full_weights Full weight vector for the max-channel model
   /// \param expected_sample_rate Expected sample rate
   SlimmableWavenet(std::vector<wavenet::LayerArrayParams> original_params,
                    std::vector<std::vector<int>> per_array_allowed_channels, int in_channels, float head_scale,
-                   bool with_head, nlohmann::json condition_dsp_json, std::vector<float> full_weights,
-                   double expected_sample_rate);
+                   nlohmann::json condition_dsp_json, std::vector<float> full_weights, double expected_sample_rate);
 
   void process(NAM_SAMPLE** input, NAM_SAMPLE** output, const int num_frames) override;
   void prewarm() override;
@@ -49,7 +47,6 @@ private:
   std::vector<std::vector<int>> _per_array_allowed_channels;
   int _in_channels;
   float _head_scale;
-  bool _with_head;
   nlohmann::json _condition_dsp_json;
   std::vector<float> _full_weights;
   std::unique_ptr<DSP> _active_model;

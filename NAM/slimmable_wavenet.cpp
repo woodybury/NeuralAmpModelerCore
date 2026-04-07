@@ -289,14 +289,13 @@ bool is_full_size(const std::vector<wavenet::LayerArrayParams>& params, const st
 
 SlimmableWavenet::SlimmableWavenet(std::vector<wavenet::LayerArrayParams> original_params,
                                    std::vector<std::vector<int>> per_array_allowed_channels, int in_channels,
-                                   float head_scale, bool with_head, nlohmann::json condition_dsp_json,
+                                   float head_scale, nlohmann::json condition_dsp_json,
                                    std::vector<float> full_weights, double expected_sample_rate)
 : DSP(in_channels, original_params.back().head_size, expected_sample_rate)
 , _original_params(std::move(original_params))
 , _per_array_allowed_channels(std::move(per_array_allowed_channels))
 , _in_channels(in_channels)
 , _head_scale(head_scale)
-, _with_head(with_head)
 , _condition_dsp_json(std::move(condition_dsp_json))
 , _full_weights(std::move(full_weights))
 {
@@ -361,7 +360,7 @@ void SlimmableWavenet::_rebuild_model(const std::vector<int>& target_channels)
 
   double sampleRate = _current_sample_rate > 0 ? _current_sample_rate : GetExpectedSampleRate();
   _active_model = std::make_unique<wavenet::WaveNet>(
-    _in_channels, *params_ptr, _head_scale, _with_head, std::move(weights), std::move(condition_dsp), sampleRate);
+    _in_channels, *params_ptr, _head_scale, nullptr, std::move(weights), std::move(condition_dsp), sampleRate);
   _current_channels = target_channels;
 
   if (_current_buffer_size > 0)
@@ -451,7 +450,7 @@ std::unique_ptr<DSP> SlimmableWavenetConfig::create(std::vector<float> weights, 
     condition_dsp_json = model_json["condition_dsp"];
 
   return std::make_unique<SlimmableWavenet>(std::move(wc.layer_array_params), std::move(per_array_allowed),
-                                            wc.in_channels, wc.head_scale, wc.with_head, std::move(condition_dsp_json),
+                                            wc.in_channels, wc.head_scale, std::move(condition_dsp_json),
                                             std::move(weights), sampleRate);
 }
 

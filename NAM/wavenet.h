@@ -98,6 +98,54 @@ struct _FiLMParams
   const int groups; ///< Number of groups for grouped convolution in the condition-to-scale-shift submodule
 };
 
+/// \brief Configuration for the nonlinear output head
+///
+/// The head is an optional stack of (activation, Conv1D) blocks applied after
+/// the layer arrays. It supports kernel_size > 1 via causal convolution.
+struct HeadConfig
+{
+  int in_channels;
+  int channels;
+  std::string activation;
+  int num_layers;
+  int out_channels;
+  int kernel_size;
+};
+
+/// \brief Nonlinear output head for WaveNet
+///
+/// A stack of (activation, Conv1D) blocks that further processes the accumulated
+/// skip-connection head output from the layer arrays. Each block applies a
+/// pointwise activation followed by a 1D convolution (causal, dilation=1).
+class _Head
+{
+public:
+  _Head(const HeadConfig& config);
+
+  void SetMaxBufferSize(int maxBufferSize);
+  void set_weights_(std::vector<float>::iterator& weights);
+
+  /// \brief Process a block of frames through all head layers
+  /// \param input Head input from layer arrays (in_channels x num_frames)
+  /// \param num_frames Number of frames to process
+  void Process(const Eigen::MatrixXf& input, int num_frames);
+
+  Eigen::MatrixXf& GetOutput();
+  const Eigen::MatrixXf& GetOutput() const;
+
+  int GetOutputChannels() const { return _out_channels; }
+
+  /// \brief Additional prewarm samples introduced by causal head convolutions
+  long GetAdditionalPrewarmSamples() const;
+
+private:
+  std::vector<Conv1D> _convs;
+  std::vector<activations::Activation::Ptr> _activations;
+  Eigen::MatrixXf _activation_buffer;
+  int _out_channels;
+  int _kernel_size;
+};
+
 /// \brief Parameters for constructing a single Layer
 ///
 /// Contains all configuration needed to construct a _Layer
@@ -657,12 +705,12 @@ public:
   /// \param in_channels Number of input channels
   /// \param layer_array_params Parameters for each layer array
   /// \param head_scale Scaling factor applied to the final head output
-  /// \param with_head Whether to use a custom "head" module that further processes the output (not currently supported)
+  /// \param head Optional nonlinear head module (nullptr if none)
   /// \param weights Model weights (will be consumed during construction)
   /// \param condition_dsp Optional DSP module for processing the conditioning input
   /// \param expected_sample_rate Expected sample rate in Hz (-1.0 if unknown)
   WaveNet(const int in_channels, const std::vector<LayerArrayParams>& layer_array_params, const float head_scale,
-          const bool with_head, std::vector<float> weights, std::unique_ptr<DSP> condition_dsp,
+          std::unique_ptr<_Head> head, std::vector<float> weights, std::unique_ptr<DSP> condition_dsp,
           const double expected_sample_rate = -1.0);
 
   /// \brief Destructor
@@ -722,6 +770,7 @@ protected:
 
 private:
   std::vector<_LayerArray> _layer_arrays;
+  std::unique_ptr<_Head> _head;
 
   float _head_scale;
 
@@ -735,7 +784,7 @@ struct WaveNetConfig : public ModelConfig
   int in_channels;
   std::vector<LayerArrayParams> layer_array_params;
   float head_scale;
-  bool with_head;
+  std::unique_ptr<_Head> head;
   std::unique_ptr<DSP> condition_dsp;
 
   // Move-only due to unique_ptr

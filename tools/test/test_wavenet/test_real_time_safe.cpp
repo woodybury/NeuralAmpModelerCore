@@ -997,7 +997,6 @@ void test_process_realtime_safe()
   const nam::wavenet::GatingMode gating_mode = nam::wavenet::GatingMode::NONE;
   const bool head_bias = false;
   const float head_scale = 1.0f;
-  const bool with_head = false;
   const int groups = 1;
   const int groups_input_mixin = 1;
 
@@ -1032,7 +1031,7 @@ void test_process_realtime_safe()
 
   std::unique_ptr<nam::wavenet::WaveNet> condition_dsp = nullptr;
   auto wavenet = std::make_unique<nam::wavenet::WaveNet>(
-    input_size, layer_array_params, head_scale, with_head, weights, std::move(condition_dsp), 48000.0);
+    input_size, layer_array_params, head_scale, nullptr, weights, std::move(condition_dsp), 48000.0);
 
   const int maxBufferSize = 256;
   wavenet->Reset(48000.0, maxBufferSize);
@@ -1080,7 +1079,6 @@ void test_process_3in_2out_realtime_safe()
   const nam::wavenet::GatingMode gating_mode = nam::wavenet::GatingMode::NONE;
   const bool head_bias = false;
   const float head_scale = 1.0f;
-  const bool with_head = false;
   const int groups = 1;
   const int groups_input_mixin = 1;
   nam::wavenet::Layer1x1Params layer1x1_params(true, 1);
@@ -1154,7 +1152,7 @@ void test_process_3in_2out_realtime_safe()
   const int in_channels = 3;
   std::unique_ptr<nam::wavenet::WaveNet> condition_dsp = nullptr;
   auto wavenet = std::make_unique<nam::wavenet::WaveNet>(
-    in_channels, layer_array_params, head_scale, with_head, weights, std::move(condition_dsp), 48000.0);
+    in_channels, layer_array_params, head_scale, nullptr, weights, std::move(condition_dsp), 48000.0);
 
   const int maxBufferSize = 256;
   wavenet->Reset(48000.0, maxBufferSize);

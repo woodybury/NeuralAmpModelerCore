@@ -15,7 +15,7 @@ namespace test_wavenet
 namespace test_factory
 {
 /// Asserts that the model is instantiated correctly when no "head" key is provided.
-/// The deprecated "head" key is optional; when absent, with_head should be false.
+/// The deprecated "head" key is optional; when absent, the constructed WaveNet has no separate head (nullptr).
 void test_factory_without_head_key()
 {
   // Minimal WaveNet config - deliberately omits the "head" key entirely.
